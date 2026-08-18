@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/Items/">
+    <File Path=".editorconfig" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="SolutionAssemblyInfo.cs" />
+    <File Path="../build.ps1" />
+    <File Path="../post_build.ps1" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="Tests/STranslate.Tests/STranslate.Tests.csproj" />
+  </Folder>
+  <Project Path="STranslate/STranslate.csproj" />
+</Solution>
