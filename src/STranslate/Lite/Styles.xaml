@@ -6,6 +6,21 @@
     <SolidColorBrush x:Key="InputFocusBrush" Color="#6B9DF8" />
     <SolidColorBrush x:Key="MutedTextBrush" Color="#667085" />
 
+    <Style x:Key="ChatInputTextBoxStyle" TargetType="TextBox">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="#1E293B" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="VerticalContentAlignment" Value="Top" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="InputTextBoxStyle" TargetType="TextBox">
         <Setter Property="Background" Value="White" />
         <Setter Property="BorderBrush" Value="{StaticResource InputBorderBrush}" />

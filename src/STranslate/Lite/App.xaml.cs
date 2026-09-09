@@ -17,6 +17,7 @@ public partial class App : System.Windows.Application
     private Forms.NotifyIcon? _tray;
     private Forms.ToolStripMenuItem? _startupItem;
     private SettingsWindow? _settingsWindow;
+    private readonly List<ChatWindow> _chatWindows = new();
     private CancellationTokenSource? _translationCancellation;
     private string? _lastSource;
     private System.Drawing.Point _lastCursor;
@@ -59,6 +60,9 @@ public partial class App : System.Windows.Application
         _settings = loaded ?? new LiteSettings();
 
         _popup = new TranslationPopup();
+        _popup.SetPromptMode(_settings);
+        _popup.PromptSwitchRequested += (_, _) => SwitchPrompt();
+        _popup.AskAiRequested += (_, _) => ShowChat();
         _popup.Dismissed += (_, _) => CancelTranslation();
         _popup.RetryRequested += (_, _) => RetryTranslation();
         _hotkey = new HotkeyService();
@@ -134,6 +138,7 @@ public partial class App : System.Windows.Application
         _lastCursor = Forms.Cursor.Position;
         try
         {
+            _lastSource = null;
             var source = await _capture!.CaptureAsync(cancellationToken: _translationCancellation.Token);
             if (string.IsNullOrWhiteSpace(source))
             {
@@ -156,12 +161,17 @@ public partial class App : System.Windows.Application
         _popup!.ShowTranslating(source, _lastCursor);
         try
         {
-            await foreach (var delta in _translator!.TranslateStreamAsync(source, _settings, cancellationToken))
+            await foreach (var delta in _translator!.TranslateStreamAsync(source, _settings.ForTranslation(), cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 _popup.AppendTranslation(delta);
+            }
+            if (!cancellationToken.IsCancellationRequested) _popup.CompleteTranslation();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            if (cancellationToken.IsCancellationRequested) return;
             LiteLog.Error("翻译请求失败", ex);
             _popup.ShowError(source, ex is TranslationException ? ex.Message : "翻译失败，请稍后重试。", _lastCursor, true);
         }
@@ -173,6 +183,24 @@ public partial class App : System.Windows.Application
         CancelTranslation();
         _translationCancellation = new CancellationTokenSource();
         _ = TranslateAsync(_lastSource, _translationCancellation.Token);
+    }
+
+    private void SwitchPrompt()
+    {
+        var candidate = _settings.Clone();
+        candidate.UseGeneralPrompt = !candidate.UseGeneralPrompt;
+        try
+        {
+            _store!.Save(candidate);
+            _settings = candidate;
+            _popup!.SetPromptMode(_settings);
+            RetryTranslation();
+        }
+        catch (Exception ex)
+        {
+            LiteLog.Error("提示词模式保存失败", ex);
+            _popup!.ShowStatus("切换失败，无法保存提示词模式。请重试。");
+        }
     }
 
     private void CancelTranslation()
@@ -195,9 +223,21 @@ public partial class App : System.Windows.Application
         _settingsWindow.Activate();
     }
 
+    private void ShowChat()
+    {
+        var context = _popup!.GetContext();
+        _popup.Dismiss();
+        var window = new ChatWindow(context, _settings.Clone(), _translator!);
+        _chatWindows.Add(window);
+        window.Closed += (_, _) => _chatWindows.Remove(window);
+        window.Show();
+        window.Activate();
+    }
+
     private string? SaveSettings(LiteSettings candidate)
     {
         var old = _settings.Clone();
+        candidate.UseGeneralPrompt = _settings.UseGeneralPrompt;
         if (!_hotkey!.TryRegister(candidate.Hotkey, out var error))
         {
             _hotkey.TryRegister(old.Hotkey, out _);
@@ -207,6 +247,7 @@ public partial class App : System.Windows.Application
         {
             _store!.Save(candidate);
             _settings = candidate.Clone();
+            _popup?.SetPromptMode(_settings);
             if (_tray is not null) _tray.Text = $"STranslate - {_settings.Hotkey}";
             if (_startupItem is not null) _startupItem.Checked = _settings.AutoStartup;
             return null;
@@ -230,6 +271,7 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         CancelTranslation();
+        foreach (var window in _chatWindows.ToArray()) window.Close();
         if (_tray is not null)
         {
             _tray.Visible = false;

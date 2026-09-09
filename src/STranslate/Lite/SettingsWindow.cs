@@ -183,7 +183,7 @@ internal sealed class SettingsWindow : Window
             SetStatus("已恢复默认提示词，保存后生效。", StatusKind.Neutral);
         };
         body.Children.Add(reset);
-        return Card("提示词", "根据你的专业场景调整翻译风格", body);
+        return Card("专业 / 自定义提示词", "在翻译浮窗中可切换通用模式；切换不会覆盖这里的提示词。", body);
     }
 
     private Border BuildBehaviorCard()

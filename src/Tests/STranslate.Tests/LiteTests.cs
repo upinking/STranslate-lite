@@ -7,6 +7,113 @@ namespace STranslate.Tests;
 
 public class LiteTests
 {
+    [Fact]
+    public async Task ChatStream_SendsTranslationContextAndMultipleTurns()
+    {
+        using var handler = new ChatCaptureHandler();
+        using var service = new TranslationService(handler);
+        var context = new TranslationContext("HAL_Init", "初始化", "初始化 HAL 库", "嵌入式");
+        var messages = context.CreateMessages();
+        messages.Add(new("user", "它有什么作用？"));
+        messages.Add(new("assistant", "初始化 HAL。"));
+        messages.Add(new("user", "需要先配置时钟吗？"));
+        var output = new StringBuilder();
+        await foreach (var delta in service.ChatStreamAsync(messages,
+            new LiteSettings { ApiKey = "test", ApiUrl = "https://example.com" }, CancellationToken.None))
+            output.Append(delta);
+        Assert.Equal("回答", output.ToString());
+        using var document = JsonDocument.Parse(handler.Body!);
+        var sent = document.RootElement.GetProperty("messages");
+        Assert.Equal(5, sent.GetArrayLength());
+        Assert.Equal("system", sent[0].GetProperty("role").GetString());
+        Assert.Equal(messages[1].Content, sent[1].GetProperty("content").GetString());
+        Assert.Equal("assistant", sent[3].GetProperty("role").GetString());
+        Assert.Equal("需要先配置时钟吗？", sent[4].GetProperty("content").GetString());
+        Assert.Contains("HAL_Init", messages[1].Content);
+    }
+
+    [Fact]
+    public async Task ChatStream_CanBeCancelled()
+    {
+        using var service = new TranslationService(new DelayedHandler());
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in service.ChatStreamAsync(new[] { new ChatMessage("user", "问题") },
+                new LiteSettings { ApiKey = "test", ApiUrl = "https://example.com" }, cancellation.Token)) { }
+        });
+    }
+
+    private sealed class ChatCaptureHandler : HttpMessageHandler
+    {
+        internal string? Body { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: {\"choices\":[{\"delta\":{\"content\":\"回答\"}}]}\n\ndata: [DONE]\n", Encoding.UTF8, "text/event-stream")
+            };
+        }
+    }
+
+    [Fact]
+    public void ExplanationStream_HidesEveryPartialMarkerAndSeparatesExplanation()
+    {
+        var marker = PromptDefaults.ExplanationMarker;
+        for (var length = 1; length < marker.Length; length++)
+        {
+            var partial = TranslationParts.Parse("译文\n" + marker[..length]);
+            Assert.Equal("译文", partial.Translation);
+            Assert.Empty(partial.Explanation);
+        }
+        var result = TranslationParts.Parse("译文\n" + marker + "\n这里解释参数含义");
+        Assert.Equal("译文", result.Translation);
+        Assert.Equal("这里解释参数含义", result.Explanation);
+        Assert.Equal("译文[", TranslationParts.Parse("译文[", true).Translation);
+        Assert.Equal("普通译文", TranslationParts.Parse("普通译文", true).Translation);
+    }
+
+    [Fact]
+    public void EmbeddedExplanation_OnlyAppliesToDefaultEmbeddedPrompts()
+    {
+        var settings = new LiteSettings();
+        Assert.True(settings.HasEmbeddedExplanation);
+        Assert.Equal(PromptDefaults.EmbeddedExplanationSystem, settings.ForTranslation().SystemPrompt);
+        Assert.Equal(PromptDefaults.System, settings.SystemPrompt);
+        settings.UseGeneralPrompt = true;
+        Assert.False(settings.HasEmbeddedExplanation);
+        Assert.Equal(PromptDefaults.GeneralSystem, settings.ForTranslation().SystemPrompt);
+        settings.UseGeneralPrompt = false;
+        settings.SystemPrompt = "自定义角色";
+        Assert.False(settings.HasEmbeddedExplanation);
+        Assert.Equal("自定义角色", settings.ForTranslation().SystemPrompt);
+    }
+    [Fact]
+    public void GeneralPrompt_SwitchRoundTripPreservesCustomPrompts()
+    {
+        var settings = new LiteSettings
+        {
+            SystemPrompt = "专业自定义角色", UserPrompt = "自定义 $target $content", UseGeneralPrompt = true
+        };
+        var restored = JsonSerializer.Deserialize<LiteSettings>(JsonSerializer.Serialize(settings))!;
+        Assert.Equal(PromptDefaults.GeneralSystem, restored.ForTranslation().SystemPrompt);
+        Assert.Equal(PromptDefaults.GeneralUser, restored.ForTranslation().UserPrompt);
+        restored.UseGeneralPrompt = false;
+        Assert.Equal(settings.SystemPrompt, restored.ForTranslation().SystemPrompt);
+        Assert.Equal(settings.UserPrompt, restored.ForTranslation().UserPrompt);
+        Assert.Equal("自定义", restored.PromptLabel);
+    }
+
+    [Fact]
+    public void LegacySettings_KeepEmbeddedModeByDefault()
+    {
+        var settings = JsonSerializer.Deserialize<LiteSettings>("{}")!;
+        Assert.False(settings.UseGeneralPrompt);
+        Assert.Equal("嵌入式", settings.PromptLabel);
+        Assert.Equal(PromptDefaults.EmbeddedExplanationSystem, settings.ForTranslation().SystemPrompt);
+    }
+
     [Theory]
     [InlineData("Hello world", "Simplified Chinese")]
     [InlineData("こんにちは", "Simplified Chinese")]
@@ -216,6 +323,25 @@ public class LiteTests
                 var button = Assert.IsType<System.Windows.Controls.Button>(field?.GetValue(window));
                 button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                 Assert.False(window.IsVisible);
+                var popup = new TranslationPopup();
+                popup.SetPromptMode(settings);
+                popup.ShowTranslating("HAL_Init", new System.Drawing.Point(300, 300));
+                var askField = typeof(TranslationPopup).GetField("_askButton", BindingFlags.Instance | BindingFlags.NonPublic);
+                var askButton = Assert.IsType<System.Windows.Controls.Button>(askField?.GetValue(popup));
+                Assert.False(askButton.IsEnabled);
+                popup.AppendTranslation("初始化\n" + PromptDefaults.ExplanationMarker + "\n初始化 HAL");
+                popup.CompleteTranslation();
+                Assert.True(askButton.IsEnabled);
+                var context = popup.GetContext();
+                Assert.Equal("HAL_Init", context.Source);
+                Assert.Equal("初始化", context.Translation);
+                Assert.Equal("初始化 HAL", context.Explanation);
+                popup.Dismiss();
+                var chat = new ChatWindow(context, settings, service);
+                chat.Show();
+                Assert.True(chat.IsVisible);
+                chat.Close();
+                popup.Close();
                 application.Shutdown();
             }
             catch (Exception ex)

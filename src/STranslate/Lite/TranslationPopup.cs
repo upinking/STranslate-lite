@@ -12,18 +12,26 @@ internal sealed class TranslationPopup : Window
 {
     private readonly TextBlock _sourceText;
     private readonly TextBlock _translationText;
+    private readonly TextBlock _explanationText;
+    private readonly Border _explanationPanel;
+    private bool _showExplanation;
     private readonly TextBlock _statusText;
     private readonly Button _retryButton;
+    private readonly Button _promptButton;
+    private readonly Button _askButton;
+    private string _mode = string.Empty;
     private string _translation = string.Empty;
     private bool _intentionalHide;
 
     internal event EventHandler? RetryRequested;
+    internal event EventHandler? PromptSwitchRequested;
+    internal event EventHandler? AskAiRequested;
     internal event EventHandler? Dismissed;
 
     internal TranslationPopup()
     {
         Width = 420;
-        MaxHeight = 420;
+        MaxHeight = 480;
         SizeToContent = SizeToContent.Height;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -47,6 +55,31 @@ internal sealed class TranslationPopup : Window
             }
         };
         var panel = new StackPanel();
+        _promptButton = new Button
+        {
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 0, 10),
+            FontSize = 12,
+            Cursor = Cursors.Hand,
+            Style = Application.Current.FindResource("SecondaryButtonStyle") as Style
+        };
+        _promptButton.Click += (_, _) => PromptSwitchRequested?.Invoke(this, EventArgs.Empty);
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        _askButton = new Button
+        {
+            Content = "问 AI",
+            ToolTip = "带上当前原文、译文和解释，继续提问",
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 8, 10),
+            FontSize = 12,
+            IsEnabled = false,
+            Style = Application.Current.FindResource("SecondaryButtonStyle") as Style
+        };
+        _askButton.Click += (_, _) => AskAiRequested?.Invoke(this, EventArgs.Empty);
+        toolbar.Children.Add(_askButton);
+        toolbar.Children.Add(_promptButton);
+        panel.Children.Add(toolbar);
         _sourceText = new TextBlock
         {
             Foreground = new SolidColorBrush(Color.FromRgb(100, 104, 113)),
@@ -64,6 +97,31 @@ internal sealed class TranslationPopup : Window
             Margin = new Thickness(0, 12, 0, 0)
         };
         _translationText.MouseLeftButtonUp += CopyTranslation;
+        _explanationText = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Color.FromRgb(36, 91, 135)),
+            FontSize = 14,
+            LineHeight = 22,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var explanationBody = new StackPanel();
+        explanationBody.Children.Add(new TextBlock
+        {
+            Text = "辅助理解 · AI 解释",
+            Foreground = new SolidColorBrush(Color.FromRgb(36, 91, 135)),
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 6)
+        });
+        explanationBody.Children.Add(_explanationText);
+        _explanationPanel = new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(237, 245, 252)),
+            Padding = new Thickness(12),
+            CornerRadius = new CornerRadius(8),
+            Margin = new Thickness(0, 12, 0, 0),
+            Child = explanationBody,
+            Visibility = Visibility.Collapsed
+        };
         _statusText = new TextBlock
         {
             Foreground = new SolidColorBrush(Color.FromRgb(107, 111, 121)),
@@ -86,9 +144,12 @@ internal sealed class TranslationPopup : Window
             Height = 1,
             Margin = new Thickness(0, 12, 0, 0)
         });
+        var resultPanel = new StackPanel();
+        resultPanel.Children.Add(_translationText);
+        resultPanel.Children.Add(_explanationPanel);
         panel.Children.Add(new ScrollViewer
         {
-            Content = _translationText,
+            Content = resultPanel,
             MaxHeight = 230,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         });
@@ -112,25 +173,64 @@ internal sealed class TranslationPopup : Window
     internal void ShowTranslating(string source, System.Drawing.Point cursor)
     {
         _sourceText.Text = source;
+        _askButton.IsEnabled = false;
         _translation = string.Empty;
         _translationText.Text = "正在翻译…";
+        _explanationText.Text = string.Empty;
+        _explanationPanel.Visibility = Visibility.Collapsed;
         _statusText.Text = string.Empty;
         _retryButton.Visibility = Visibility.Collapsed;
         ShowAt(cursor);
     }
 
+    internal void SetPromptMode(LiteSettings settings)
+    {
+        _showExplanation = settings.HasEmbeddedExplanation;
+        _mode = settings.PromptLabel;
+        _promptButton.Content = $"提示词：{settings.PromptLabel} ⇄";
+        _promptButton.ToolTip = settings.UseGeneralPrompt
+            ? "切换回专业 / 自定义提示词，并重新翻译"
+            : "切换到通用提示词：单词 / 词组显示词典详解，句子直接翻译";
+        System.Windows.Automation.AutomationProperties.SetName(_promptButton, _promptButton.Content.ToString());
+    }
+
+    internal void ShowStatus(string message) => _statusText.Text = message;
+
     internal void AppendTranslation(string delta)
     {
         _translation += delta;
-        _translationText.Text = _translation;
+        RenderTranslation();
         RepositionInsideScreen();
+    }
+
+    internal void CompleteTranslation()
+    {
+        RenderTranslation(true);
+        _askButton.IsEnabled = !string.IsNullOrWhiteSpace(_translation);
+    }
+
+    internal TranslationContext GetContext() =>
+        new(_sourceText.Text, _translationText.Text, _explanationText.Text, _mode);
+
+    private void RenderTranslation(bool complete = false)
+    {
+        var parts = _showExplanation
+            ? TranslationParts.Parse(_translation, complete)
+            : new TranslationParts(_translation, string.Empty);
+        _translationText.Text = parts.Translation;
+        _explanationText.Text = parts.Explanation;
+        _explanationPanel.Visibility = string.IsNullOrWhiteSpace(parts.Explanation)
+            ? Visibility.Collapsed : Visibility.Visible;
     }
 
     internal void ShowError(string source, string message, System.Drawing.Point cursor, bool canRetry)
     {
+        _askButton.IsEnabled = false;
         _sourceText.Text = source;
         _translation = string.Empty;
         _translationText.Text = message;
+        _explanationText.Text = string.Empty;
+        _explanationPanel.Visibility = Visibility.Collapsed;
         _statusText.Text = string.Empty;
         _retryButton.Visibility = canRetry ? Visibility.Visible : Visibility.Collapsed;
         ShowAt(cursor);
@@ -173,7 +273,9 @@ internal sealed class TranslationPopup : Window
         if (string.IsNullOrWhiteSpace(_translation)) return;
         try
         {
-            Clipboard.SetText(_translation);
+            var text = _showExplanation ? TranslationParts.Parse(_translation).Translation : _translation;
+            if (string.IsNullOrWhiteSpace(text)) return;
+            Clipboard.SetText(text);
             _statusText.Text = "已复制";
             await Task.Delay(1200);
             if (_statusText.Text == "已复制") _statusText.Text = string.Empty;
@@ -186,6 +288,23 @@ internal sealed class TranslationPopup : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+}
+
+internal readonly record struct TranslationParts(string Translation, string Explanation)
+{
+    internal static TranslationParts Parse(string text, bool complete = false)
+    {
+        var marker = PromptDefaults.ExplanationMarker;
+        var index = text.IndexOf(marker, StringComparison.Ordinal);
+        if (index >= 0) return new(text[..index].TrimEnd(), text[(index + marker.Length)..].Trim());
+        if (!complete)
+        {
+            for (var length = Math.Min(text.Length, marker.Length - 1); length > 0; length--)
+                if (text.EndsWith(marker[..length], StringComparison.Ordinal))
+                    return new(text[..^length].TrimEnd(), string.Empty);
+        }
+        return new(text, string.Empty);
+    }
 }
 
 internal static class PopupPlacement
